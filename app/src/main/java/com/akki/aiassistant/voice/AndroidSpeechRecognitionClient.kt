@@ -16,26 +16,12 @@ enum class AssistantLanguage(val languageTag: String) {
     HINDI_INDIA("hi-IN")
 }
 
-enum class RecognitionMode {
-    SYSTEM_DEFAULT,
-    ON_DEVICE
-}
+enum class RecognitionMode { SYSTEM_DEFAULT, ON_DEVICE }
 
 enum class RecognitionFailure {
-    PERMISSION_REQUIRED,
-    RECOGNIZER_UNAVAILABLE,
-    ON_DEVICE_UNAVAILABLE,
-    AUDIO,
-    NETWORK,
-    NETWORK_TIMEOUT,
-    SERVER,
-    SPEECH_TIMEOUT,
-    NO_MATCH,
-    BUSY,
-    CLIENT,
-    EMPTY_RESULT,
-    START_FAILED,
-    UNKNOWN
+    PERMISSION_REQUIRED, RECOGNIZER_UNAVAILABLE, ON_DEVICE_UNAVAILABLE,
+    AUDIO, NETWORK, NETWORK_TIMEOUT, SERVER, SPEECH_TIMEOUT, NO_MATCH,
+    BUSY, CLIENT, EMPTY_RESULT, START_FAILED, UNKNOWN
 }
 
 sealed interface RecognitionStartResult {
@@ -45,15 +31,10 @@ sealed interface RecognitionStartResult {
     data object RecognizerUnavailable : RecognitionStartResult
     data object OnDeviceUnavailable : RecognitionStartResult
     data object StartFailed : RecognitionStartResult
+    data object Released : RecognitionStartResult
 }
 
-/**
- * One-shot speech-to-text adapter. It does not implement continuous wake-word
- * detection; callers explicitly start and stop each recognition session.
- *
- * All methods must be called on Android's main thread, as required by
- * SpeechRecognizer. ON_DEVICE never silently falls back to network recognition.
- */
+/** One-shot recognizer adapter. All public methods must run on Android's main thread. */
 class AndroidSpeechRecognitionClient(
     context: Context,
     private val listener: Listener
@@ -65,23 +46,19 @@ class AndroidSpeechRecognitionClient(
     }
 
     private val appContext = context.applicationContext
+    private val session = RecognitionSessionGuard()
     private var speechRecognizer: SpeechRecognizer? = null
-    private var listening = false
 
     fun start(
         language: AssistantLanguage,
         mode: RecognitionMode = RecognitionMode.SYSTEM_DEFAULT
     ): RecognitionStartResult {
-        if (listening) return RecognitionStartResult.AlreadyListening
-
+        if (session.isReleased) return RecognitionStartResult.Released
+        if (!session.isIdle) return RecognitionStartResult.AlreadyListening
         if (ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.RECORD_AUDIO
+                appContext, Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return RecognitionStartResult.PermissionRequired
-        }
-
+        ) return RecognitionStartResult.PermissionRequired
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
             return RecognitionStartResult.RecognizerUnavailable
         }
@@ -90,13 +67,10 @@ class AndroidSpeechRecognitionClient(
             when (mode) {
                 RecognitionMode.SYSTEM_DEFAULT ->
                     SpeechRecognizer.createSpeechRecognizer(appContext)
-
                 RecognitionMode.ON_DEVICE -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                         !SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
-                    ) {
-                        return RecognitionStartResult.OnDeviceUnavailable
-                    }
+                    ) return RecognitionStartResult.OnDeviceUnavailable
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
                 }
             }
@@ -104,46 +78,67 @@ class AndroidSpeechRecognitionClient(
             return RecognitionStartResult.StartFailed
         }
 
-        speechRecognizer?.destroy()
-        speechRecognizer = recognizer
-        recognizer.setRecognitionListener(createRecognitionListener())
-
-        val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.languageTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        val token = session.begin() ?: run {
+            recognizer.destroy()
+            return if (session.isReleased) RecognitionStartResult.Released
+            else RecognitionStartResult.AlreadyListening
         }
 
         return try {
+            speechRecognizer?.destroy()
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(createRecognitionListener(token))
+            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.languageTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
             recognizer.startListening(request)
-            listening = true
             RecognitionStartResult.Started
         } catch (_: RuntimeException) {
-            listening = false
-            recognizer.destroy()
-            speechRecognizer = null
+            session.finish(token)
+            if (speechRecognizer === recognizer) speechRecognizer = null
+            runCatching { recognizer.destroy() }
             RecognitionStartResult.StartFailed
         }
     }
 
     fun stopListening() {
-        if (listening) speechRecognizer?.stopListening()
+        if (session.markStopping()) {
+            try {
+                speechRecognizer?.stopListening()
+            } catch (_: RuntimeException) {
+                session.cancel()
+                destroyRecognizer()
+                listener.onFailure(RecognitionFailure.START_FAILED)
+            }
+        }
     }
 
     fun cancel() {
-        if (listening) speechRecognizer?.cancel()
-        listening = false
+        if (session.cancel()) {
+            val recognizer = speechRecognizer
+            speechRecognizer = null
+            runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }
+        }
     }
 
+    /** Terminal cleanup. A released client cannot be started again. */
     fun release() {
-        listening = false
-        speechRecognizer?.cancel()
-        speechRecognizer?.destroy()
-        speechRecognizer = null
+        session.release()
+        destroyRecognizer()
     }
 
-    private fun createRecognitionListener() = object : RecognitionListener {
+    private fun destroyRecognizer() {
+        val recognizer = speechRecognizer
+        speechRecognizer = null
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+    }
+
+    private fun createRecognitionListener(token: Long) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) = Unit
         override fun onBeginningOfSpeech() = Unit
         override fun onRmsChanged(rmsdB: Float) = Unit
@@ -151,24 +146,22 @@ class AndroidSpeechRecognitionClient(
         override fun onEndOfSpeech() = Unit
 
         override fun onError(error: Int) {
-            listening = false
+            if (!session.finish(token)) return
             listener.onFailure(mapFailure(error))
         }
 
         override fun onResults(results: Bundle?) {
-            listening = false
+            if (!session.finish(token)) return
             val candidates = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
-            if (candidates.isEmpty()) {
-                listener.onFailure(RecognitionFailure.EMPTY_RESULT)
-            } else {
-                listener.onFinalResults(candidates)
-            }
+            if (candidates.isEmpty()) listener.onFailure(RecognitionFailure.EMPTY_RESULT)
+            else listener.onFinalResults(candidates)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (!session.isCurrent(token)) return
             val text = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
