@@ -26,7 +26,19 @@ class CommandParserTest {
         assertEquals(AssistantCommand.Unknown(""), parser.parse("   "))
     }
 
-    @Test fun recognizesHindiStopPhrase() {\n        assertEquals(AssistantCommand.StopListening, parser.parse("sunna band karo"))\n    }\n\n    @Test fun recognizesHindiSettingsPhrase() {\n        assertEquals(AssistantCommand.OpenSettings, parser.parse("settings kholo"))\n    }\n\n    @Test fun extractsAppNameFromHindiOpenPhrase() {\n        assertEquals(AssistantCommand.OpenApp("youtube"), parser.parse("kholo youtube"))\n    }\n\n    @Test fun unsupportedPhraseDoesNotInventAction() {
+    @Test fun recognizesHindiStopPhrase() {
+        assertEquals(AssistantCommand.StopListening, parser.parse("sunna band karo"))
+    }
+
+    @Test fun recognizesHindiSettingsPhrase() {
+        assertEquals(AssistantCommand.OpenSettings, parser.parse("settings kholo"))
+    }
+
+    @Test fun extractsAppNameFromHindiOpenPhrase() {
+        assertEquals(AssistantCommand.OpenApp("youtube"), parser.parse("kholo youtube"))
+    }
+
+    @Test fun unsupportedPhraseDoesNotInventAction() {
         assertEquals(AssistantCommand.Unknown("turn off the lights"), parser.parse("turn off the lights"))
     }
 }
