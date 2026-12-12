@@ -20,11 +20,11 @@ class CommandParser {
         val normalized = transcript.trim().lowercase()
         if (normalized.isBlank()) return AssistantCommand.Unknown("")
         return when {
-            normalized in setOf("help", "what can you do", "show commands") ->
+            normalized in setOf("help", "what can you do", "show commands", "madad", "madad karo", "kya kar sakte ho") ->
                 AssistantCommand.Help
-            normalized in setOf("stop listening", "stop assistant", "go to sleep") ->
+            normalized in setOf("stop listening", "stop assistant", "go to sleep", "sunna band karo", "band karo", "ruk jao") ->
                 AssistantCommand.StopListening
-            normalized in setOf("open settings", "assistant settings") ->
+            normalized in setOf("open settings", "assistant settings", "settings kholo", "setting kholo") ->
                 AssistantCommand.OpenSettings
             normalized.startsWith("open ") -> {
                 val app = normalized.removePrefix("open ").trim()
