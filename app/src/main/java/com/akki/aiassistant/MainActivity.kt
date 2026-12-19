@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
@@ -19,10 +20,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.akki.aiassistant.voice.AssistantLanguage
+import com.akki.aiassistant.voice.VoicePermissionState
 import com.akki.aiassistant.voice.WakeListeningService
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +40,12 @@ class MainActivity : ComponentActivity() {
                         ContextCompat.checkSelfPermission(
                             this, Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
+                    },
+                    hasNotificationPermission = {
+                        Build.VERSION.SDK_INT < 33 ||
+                            ContextCompat.checkSelfPermission(
+                                this, Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
                     }
                 )
             }
@@ -63,39 +72,54 @@ class MainActivity : ComponentActivity() {
 private fun AssistantHome(
     onStart: (AssistantLanguage, Boolean) -> Boolean,
     onStop: () -> Unit,
-    hasAudioPermission: () -> Boolean
+    hasAudioPermission: () -> Boolean,
+    hasNotificationPermission: () -> Boolean
 ) {
     var status by remember { mutableStateOf("Setup required") }
     var selectedLanguage by remember { mutableStateOf(AssistantLanguage.ENGLISH_INDIA) }
     var onDeviceOnly by remember { mutableStateOf(false) }
 
+    val permissionState = VoicePermissionState(
+        microphoneGranted = hasAudioPermission(),
+        notificationsGranted = hasNotificationPermission()
+    )
     val permissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission()
-        if (audioGranted) {
-            status = if (onStart(selectedLanguage, onDeviceOnly)) {
-                "Starting ${selectedLanguage.languageTag} recognition"
+
+    fun startWithCurrentPermissions(language: AssistantLanguage) {
+        val state = VoicePermissionState(
+            microphoneGranted = hasAudioPermission(),
+            notificationsGranted = hasNotificationPermission()
+        )
+        if (!state.canStartRecognition) {
+            status = "Microphone permission is required"
+            return
+        }
+        status = if (onStart(language, onDeviceOnly)) {
+            if (state.notificationWarning) {
+                "Listening · notification permission denied; session notification may be hidden"
             } else {
-                "Could not start service. Check microphone and foreground-service permissions."
+                "Starting ${language.languageTag} recognition"
             }
         } else {
-            status = "Microphone permission is required"
+            "Could not start service. Check microphone and foreground-service permissions."
         }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        startWithCurrentPermissions(selectedLanguage)
     }
 
     fun requestStart(language: AssistantLanguage) {
         selectedLanguage = language
         if (hasAudioPermission()) {
-            status = if (onStart(language, onDeviceOnly)) {
-                "Starting ${language.languageTag} recognition"
-            } else {
-                "Could not start service. Check microphone and foreground-service permissions."
-            }
+            startWithCurrentPermissions(language)
         } else {
             permissionLauncher.launch(permissions.toTypedArray())
         }
@@ -109,6 +133,12 @@ private fun AssistantHome(
             Text("Akki AI Assistant", style = MaterialTheme.typography.headlineMedium)
             Text("Independent Android voice assistant")
             Text("Voice session · $status")
+            if (permissionState.notificationWarning) {
+                Text(
+                    "Notifications are disabled. Microphone access is still sufficient to start recognition.",
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
             Text("Recognition language")
             Button(onClick = { requestStart(AssistantLanguage.ENGLISH_INDIA) }) {
                 Text("Start English (India)")
@@ -116,7 +146,7 @@ private fun AssistantHome(
             Button(onClick = { requestStart(AssistantLanguage.HINDI_INDIA) }) {
                 Text("Start Hindi (India)")
             }
-            androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = onDeviceOnly, onCheckedChange = { onDeviceOnly = it })
                 Text("On-device recognition only (no online fallback)")
             }
