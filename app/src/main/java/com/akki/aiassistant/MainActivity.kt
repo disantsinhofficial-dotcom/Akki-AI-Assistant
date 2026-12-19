@@ -46,6 +46,12 @@ class MainActivity : ComponentActivity() {
                             ContextCompat.checkSelfPermission(
                                 this, Manifest.permission.POST_NOTIFICATIONS
                             ) == PackageManager.PERMISSION_GRANTED
+                    },
+                    onOpenAppSettings = {
+                        val settingsIntent = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                        ).apply { data = android.net.Uri.parse("package:$packageName") }
+                        startActivity(settingsIntent)
                     }
                 )
             }
@@ -73,7 +79,8 @@ private fun AssistantHome(
     onStart: (AssistantLanguage, Boolean) -> Boolean,
     onStop: () -> Unit,
     hasAudioPermission: () -> Boolean,
-    hasNotificationPermission: () -> Boolean
+    hasNotificationPermission: () -> Boolean,
+    onOpenAppSettings: () -> Unit
 ) {
     var status by remember { mutableStateOf("Setup required") }
     var selectedLanguage by remember { mutableStateOf(AssistantLanguage.ENGLISH_INDIA) }
@@ -115,6 +122,16 @@ private fun AssistantHome(
     ) {
         startWithCurrentPermissions(selectedLanguage)
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        // Notification access is optional; denial must not block microphone recognition.
+        status = if (hasNotificationPermission()) {
+            "Notification permission granted"
+        } else {
+            "Notifications remain disabled; microphone recognition can still start"
+        }
+    }
 
     fun requestStart(language: AssistantLanguage) {
         selectedLanguage = language
@@ -138,6 +155,18 @@ private fun AssistantHome(
                     "Notifications are disabled. Microphone access is still sufficient to start recognition.",
                     color = MaterialTheme.colorScheme.tertiary
                 )
+            }
+            if (Build.VERSION.SDK_INT >= 33 && !permissionState.notificationsGranted) {
+                Button(onClick = {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) {
+                    Text("Enable optional notifications")
+                }
+            }
+            if (!permissionState.microphoneGranted) {
+                Button(onClick = onOpenAppSettings) {
+                    Text("Open app settings for microphone access")
+                }
             }
             Text("Recognition language")
             Button(onClick = { requestStart(AssistantLanguage.ENGLISH_INDIA) }) {
