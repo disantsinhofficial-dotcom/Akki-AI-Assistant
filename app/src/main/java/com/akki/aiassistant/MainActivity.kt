@@ -90,12 +90,9 @@ private fun AssistantHome(
         microphoneGranted = hasAudioPermission(),
         notificationsGranted = hasNotificationPermission()
     )
-    val permissions = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
-            add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
+    // Microphone is the only permission required to begin recognition.
+    // Notification access is requested separately because it is optional.
+    val requiredPermissions = arrayOf(Manifest.permission.RECORD_AUDIO)
 
     fun startWithCurrentPermissions(language: AssistantLanguage) {
         val state = VoicePermissionState(
@@ -138,7 +135,7 @@ private fun AssistantHome(
         if (hasAudioPermission()) {
             startWithCurrentPermissions(language)
         } else {
-            permissionLauncher.launch(permissions.toTypedArray())
+            permissionLauncher.launch(requiredPermissions)
         }
     }
 
